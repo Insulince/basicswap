@@ -68,7 +68,7 @@ from .multibid import (
     PLAN_ID_LENGTH,
 )
 from .db import Concepts
-from .ui_market import offer_amounts, your_side
+from .ui_market import apply_keeper_price, offer_amounts, your_side
 
 
 def getFormData(post_string: str, is_json: bool):
@@ -2003,6 +2003,14 @@ def js_coinprices(self, url_split, post_string, is_json) -> bytes:
 
     coinprices = swap_client.lookupFiatRates(
         coin_ids, currency_to=currency_to, rate_source=rate_source, saved_ttl=ttl
+    )
+    # Local: XBT priced from the amm-keeper's fair price (ui_market.py).
+    apply_keeper_price(
+        swap_client,
+        coinprices,
+        currency_to=currency_to,
+        rate_source=rate_source,
+        saved_ttl=ttl,
     )
 
     rv = {}

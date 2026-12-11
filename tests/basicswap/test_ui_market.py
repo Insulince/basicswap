@@ -6,10 +6,12 @@
 """Tests for ui_market.your_side(): swap direction, role and deal math."""
 
 import json
+import os
+import time
 import unittest
 
 from basicswap.chainparams import Coins
-from basicswap.ui_market import KV_PREFIX, offer_amounts, your_side
+from basicswap.ui_market import KV_PREFIX, apply_keeper_price, offer_amounts, your_side
 
 
 class FakeCI:
@@ -71,6 +73,15 @@ class TestYourSide(unittest.TestCase):
         self.assertAlmostEqual(y["deal_pct"], 0.35, places=2)
         self.assertAlmostEqual(y["market_price"], 0.00281563, places=8)
 
+    def test_feed_cross_check(self):
+        raw = json.loads(snap(100000.0, 281.563))
+        raw["px_feed"] = {str(int(Coins.BTC)): 100000.0, str(int(Coins.BTCB2)): 290.0}
+        sc = FakeClient({KV_PREFIX + "dd": json.dumps(raw)})
+        y = your_side(sc, "dd", True, Coins.BTC, Coins.BTCB2, 100_000, 35_640_326)
+        self.assertAlmostEqual(y["deal_pct"], 0.35, places=2)  # keeper price
+        self.assertAlmostEqual(y["feed_deal_pct"], 3.36, places=2)  # feed price
+        self.assertAlmostEqual(y["feed_gap_pct"], -2.91, places=2)
+
     def test_no_snapshot(self):
         y = your_side(FakeClient(), "cc", True, Coins.BTC, Coins.BTCB2, 1, 1)
         self.assertIsNone(y["deal_pct"])
@@ -83,6 +94,49 @@ class TestYourSide(unittest.TestCase):
             offer_amounts(100_000_000, None, 50_000_000, False, ci),
             (100_000_000, 50_000_000),
         )
+
+
+class TestKeeperPrice(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        os.makedirs(os.path.join(self.dir.name, "AMM"))
+        self.sc = FakeClient()
+        self.sc.data_dir = self.dir.name
+        self.sc.lookupFiatRates = lambda coins, **kw: {Coins.BTC: 90000.0}
+
+    def publish(self, p, age=0):
+        with open(os.path.join(self.dir.name, "AMM", "keeper_fair.json"), "w") as f:
+            json.dump({"btc_per_xbt": p, "at": int(time.time()) - age}, f)
+
+    def test_overrides_xbt_from_btc(self):
+        self.publish(0.0028)
+        rates = {Coins.BTC: 100000.0, Coins.BTCB2: 250.0}
+        self.assertTrue(apply_keeper_price(self.sc, rates))
+        self.assertAlmostEqual(rates[Coins.BTCB2], 280.0)
+        self.assertEqual(set(rates), {Coins.BTC, Coins.BTCB2})
+
+    def test_looks_up_btc_without_adding_it(self):
+        self.publish(0.0028)
+        rates = {int(Coins.BTCB2): 250.0, int(Coins.XMR): 300.0}
+        self.assertTrue(apply_keeper_price(self.sc, rates))
+        self.assertAlmostEqual(rates[int(Coins.BTCB2)], 252.0)
+        self.assertEqual(set(rates), {int(Coins.BTCB2), int(Coins.XMR)})
+
+    def test_stale_or_missing_keeps_market(self):
+        rates = {Coins.BTC: 100000.0, Coins.BTCB2: 250.0}
+        self.assertFalse(apply_keeper_price(self.sc, rates))  # no file
+        self.publish(0.0028, age=16 * 60)
+        self.assertFalse(apply_keeper_price(self.sc, rates))
+        self.assertEqual(rates[Coins.BTCB2], 250.0)
+
+    def test_no_xbt_untouched(self):
+        self.publish(0.0028)
+        rates = {Coins.BTC: 100000.0}
+        self.assertFalse(apply_keeper_price(self.sc, rates))
+        self.assertEqual(rates, {Coins.BTC: 100000.0})
 
 
 if __name__ == "__main__":

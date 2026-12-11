@@ -102,6 +102,9 @@
      {% if you.deal_pct is not none %}
      <span id="bid-deal" class="inline-flex items-center px-4 py-1.5 rounded-full text-sm font-semibold {% if you.deal_pct >= 0 %}bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-200{% else %}bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-200{% endif %}">{{ '%+.2f'|format(you.deal_pct) }}% vs market at start</span>
      <p class="text-xs text-gray-500 dark:text-gray-300 md:text-right">Market then: 1 {{ you.get_ticker }} = {{ '%.8f'|format(you.market_price) }} {{ you.give_ticker }}<br>This swap: 1 {{ you.get_ticker }} = {{ '%.8f'|format(you.swap_price) }} {{ you.give_ticker }}<br>Price recorded {{ you.market_at | formatts }}{% if you.market_src %} · {{ you.market_src }}{% endif %}</p>
+     {% if you.feed_price is defined %}
+     <p id="bid-crosscheck" class="text-xs md:text-right {% if you.feed_gap_pct|abs > 3 %}font-semibold text-yellow-500{% else %}text-gray-400 dark:text-gray-400{% endif %}" title="BasicSwap's own price feed at the same moment. A big gap means one of the two price sources is off.">Cross-check, BasicSwap's price feed: 1 {{ you.get_ticker }} = {{ '%.8f'|format(you.feed_price) }} {{ you.give_ticker }} ({{ '%+.2f'|format(you.feed_deal_pct) }}%), {{ '%+.2f'|format(you.feed_gap_pct) }}% from the keeper price{% if you.feed_gap_pct|abs > 3 %} ⚠{% endif %}</p>
+     {% endif %}
      {% else %}
      <span id="bid-deal" class="inline-flex items-center px-4 py-1.5 rounded-full text-sm font-semibold bg-gray-200 text-gray-600 dark:bg-gray-600 dark:text-gray-200" title="The market price is recorded when a swap starts. This one started before that was tracked.">Deal vs market: not recorded</span>
      {% endif %}

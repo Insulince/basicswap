@@ -5,7 +5,9 @@
 
 """Your side of a swap, and how it compared with the market when it started.
 
-Two parts:
+Local addition (not upstream). XBT prices shown anywhere in the UI come from
+the amm-keeper's fair price when it is fresh (apply_keeper_price), so the UI
+and the AMM agree. Two parts:
 
 * snapshot: shortly after a bid appears (sent or received), record the USD
   prices of both coins from lookupFiatRates, the same source and cache the
@@ -16,6 +18,7 @@ Two parts:
 """
 
 import json
+import os
 import threading
 import time
 
@@ -79,7 +82,10 @@ def snapshot_new_bids(swap_client) -> int:
     if not coins:
         return 0
     rates = swap_client.lookupFiatRates(coins, saved_ttl=300)
+    feed = dict(rates)  # BasicSwap's own price feed, kept as a cross-check
     src = "market (USD)"
+    if apply_keeper_price(swap_client, rates, saved_ttl=300):
+        src = "keeper fair price for XBT, market (USD) for the rest"
 
     written = 0
     for bid_id, cf, ct in todo:
@@ -87,9 +93,54 @@ def snapshot_new_bids(swap_client) -> int:
         if not pf or not pt:
             continue
         snap = {"at": now, "src": src, "px": {str(cf): pf, str(ct): pt}}
+        ff, ft = feed.get(cf), feed.get(ct)
+        if ff and ft and (ff, ft) != (pf, pt):
+            snap["px_feed"] = {str(cf): ff, str(ct): ft}
         swap_client.setStringKV(KV_PREFIX + bid_id.hex(), json.dumps(snap))
         written += 1
     return written
+
+
+KEEPER_FAIR_FILE = os.path.join("AMM", "keeper_fair.json")
+KEEPER_MAX_AGE = 15 * 60
+
+
+def keeper_btc_per_xbt(swap_client):
+    """The amm-keeper's fair BTC/XBT price, the one the AMM trades on, if it
+    published one in the last 15 minutes; else None."""
+    try:
+        with open(os.path.join(swap_client.data_dir, KEEPER_FAIR_FILE)) as f:
+            d = json.load(f)
+        if time.time() - int(d["at"]) > KEEPER_MAX_AGE:
+            return None
+        p = float(d["btc_per_xbt"])
+        return p if p > 0 else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def apply_keeper_price(swap_client, rates: dict, **lookup_kwargs) -> bool:
+    """Replace XBT's fiat price in rates (coin id -> price, as lookupFiatRates
+    returns) with BTC's fiat price times the keeper's fair BTC/XBT price. Only
+    changes an XBT entry that is already there. Returns True if it did."""
+    xbt_key = next((k for k in rates if int(k) == int(Coins.BTCB2)), None)
+    if xbt_key is None:
+        return False
+    p = keeper_btc_per_xbt(swap_client)
+    if p is None:
+        return False
+    btc = next((v for k, v in rates.items() if int(k) == int(Coins.BTC)), None)
+    if not btc:
+        try:
+            btc = swap_client.lookupFiatRates([Coins.BTC], **lookup_kwargs).get(
+                Coins.BTC
+            )
+        except Exception:
+            btc = None
+    if not btc:
+        return False
+    rates[xbt_key] = float(btc) * p
+    return True
 
 
 def _ticker(ci) -> str:
@@ -161,6 +212,17 @@ def your_side(
             out["market_price"] = px_get / px_give  # give coin per get coin
             out["market_at"] = int(snap["at"])
             out["market_src"] = snap.get("src", "")
+            feed = snap.get("px_feed")
+            if feed:  # cross-check: BasicSwap's own feed, when it differed
+                f_give = float(feed[str(give[0])])
+                f_get = float(feed[str(get[0])])
+                out["feed_price"] = f_get / f_give
+                out["feed_deal_pct"] = round(
+                    ((get_amt * f_get) / (give_amt * f_give) - 1) * 100, 2
+                )
+                out["feed_gap_pct"] = round(
+                    (out["market_price"] / out["feed_price"] - 1) * 100, 2
+                )
         except (KeyError, ValueError, TypeError, ZeroDivisionError):
             pass
     return out

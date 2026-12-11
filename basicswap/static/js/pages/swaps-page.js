@@ -324,8 +324,9 @@ const createSwapTableRow = async (swap) => {
         let deal = '<span class="px-2 py-0.5 text-xs rounded-full bg-gray-200 text-gray-600 dark:bg-gray-600 dark:text-gray-200" title="The market price is recorded when a swap starts; this one started before that was tracked.">deal: not recorded</span>';
         if (you.deal_pct !== null && you.deal_pct !== undefined) {
             const good = you.deal_pct >= 0;
-            const tip = `Market then: 1 ${you.get_ticker} = ${Number(you.market_price).toFixed(8)} ${you.give_ticker}. This swap: 1 ${you.get_ticker} = ${Number(you.swap_price).toFixed(8)} ${you.give_ticker}.`;
-            deal = `<span class="px-2 py-0.5 text-xs font-semibold rounded-full ${good ? 'bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-200' : 'bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-200'}" title="${tip}">${good ? '+' : ''}${Number(you.deal_pct).toFixed(2)}% vs market</span>`;
+            const tip = `Market then: 1 ${you.get_ticker} = ${Number(you.market_price).toFixed(8)} ${you.give_ticker}. This swap: 1 ${you.get_ticker} = ${Number(you.swap_price).toFixed(8)} ${you.give_ticker}.` + (you.feed_price ? ` Cross-check, BasicSwap's price feed: 1 ${you.get_ticker} = ${Number(you.feed_price).toFixed(8)} ${you.give_ticker} (${you.feed_deal_pct >= 0 ? '+' : ''}${Number(you.feed_deal_pct).toFixed(2)}%), ${Number(you.feed_gap_pct).toFixed(2)}% from the keeper price.` : '');
+        const warn = you.feed_gap_pct !== undefined && Math.abs(you.feed_gap_pct) > 3 ? ' ⚠' : '';
+            deal = `<span class="px-2 py-0.5 text-xs font-semibold rounded-full ${good ? 'bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-200' : 'bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-200'}" title="${tip}">${good ? '+' : ''}${Number(you.deal_pct).toFixed(2)}% vs market${warn}</span>`;
         }
         youLine = `<div class="flex flex-wrap items-center justify-center gap-1 mt-1">
                 <span class="px-2 py-0.5 text-xs font-semibold rounded-full ${roleClass} text-white">${you.role_text}</span>

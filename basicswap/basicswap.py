@@ -19872,6 +19872,10 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                     js.pop(price_coin_from)
                 else:
                     js = self.lookupFiatRates([price_coin_from, price_coin_to])
+                    # Local: XBT priced from the amm-keeper's fair price (ui_market.py).
+                    from .ui_market import apply_keeper_price
+
+                    apply_keeper_price(self, js)
                     rate = float(js[price_coin_from]) / float(js[price_coin_to])
                     js["rate_inferred"] = ci_to.format_amount(rate, conv_int=True, r=1)
                     js[name_from] = {"usd": js[price_coin_from]}
