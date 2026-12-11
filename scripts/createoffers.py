@@ -601,6 +601,117 @@ def finish_submission(args, state):
     write_state(args.statefile, state)
 
 
+# A submission whose reply was lost (a timeout, a dropped
+# connection, the worker dying mid-call) used to leave pending_action set
+# forever, pausing the AMM until someone edited the state file. Instead, look
+# the outcome up in BasicSwap's own records: adopt what the call created, or,
+# once nothing can still appear, conclude that it created nothing.
+PENDING_GRACE_SECONDS = 600  # twice the worker's 300 s API timeout
+PENDING_CLOCK_SLACK = 5
+
+
+def _pending_rows(api, endpoint, filters, since):
+    """Rows newer than `since`, newest first, paging until older rows begin."""
+    key = "bid_id" if endpoint == "sentbids" else "offer_id"
+    rows, offset = [], 0
+    while True:
+        page = api(
+            endpoint,
+            dict(
+                filters, sort_by="created_at", sort_dir="desc", offset=offset, limit=25
+            ),
+        )
+        if not isinstance(page, list):
+            raise ValueError(f"{endpoint} unavailable: {page}")
+        for row in page:
+            if int(row.get("created_at", 0)) < since:
+                return rows
+            if row[key] not in {r[key] for r in rows}:
+                rows.append(row)
+        if len(page) < 25:
+            return rows
+        offset += len(page)
+
+
+def resolve_pending_action(api, config, state, now, coins):
+    """Settle an unacknowledged submission. Returns a log line once settled, or None to keep waiting."""
+    intent = state.get("pending_action")
+    if not intent:
+        return None
+    started = int(intent.get("time", 0))
+    since = started - PENDING_CLOCK_SLACK
+    template_id = intent.get("template")
+    endpoint = intent.get("endpoint")
+    offer_templates = {t.get("id"): t for t in config.get("offers", [])}
+    bid_templates = {t.get("id"): t for t in config.get("bids", [])}
+
+    adopted = []
+    if endpoint == "offers/new":
+        tracked = set(state.get("retired_offers", []))
+        for records in state.get("offers", {}).values():
+            tracked.update(r.get("offer_id") for r in records)
+        template = offer_templates.get(template_id)
+        rows = [
+            r
+            for r in _pending_rows(api, "sentoffers", {}, since)
+            if r["offer_id"] not in tracked
+        ]
+        if template is not None:
+            names = (
+                coins.get(template.get("coin_from"), {}).get("name"),
+                coins.get(template.get("coin_to"), {}).get("name"),
+            )
+            for row in rows:
+                if (row.get("coin_from"), row.get("coin_to")) == names:
+                    state.setdefault("offers", {}).setdefault(template_id, []).append(
+                        {"offer_id": row["offer_id"], "time": int(row["created_at"])}
+                    )
+                    adopted.append(row["offer_id"])
+    elif endpoint == "bids/new" and intent.get("offer_id"):
+        tracked = set()
+        for bucket in ("bids", "prebids"):
+            for records in state.get(bucket, {}).values():
+                tracked.update(r.get("bid_id") for r in records)
+        rows = [
+            r
+            for r in _pending_rows(
+                api, "sentbids", {"offer_id": intent["offer_id"]}, since
+            )
+            if r["bid_id"] not in tracked
+        ]
+        for row in rows:
+            if template_id in bid_templates:
+                state.setdefault("bids", {}).setdefault(template_id, []).append(
+                    {
+                        "bid_id": row["bid_id"],
+                        "time": int(row["created_at"]),
+                        "active": True,
+                    }
+                )
+            elif template_id in offer_templates:
+                state.setdefault("prebids", {}).setdefault(template_id, []).append(
+                    {"bid_id": row["bid_id"]}
+                )
+            else:
+                continue
+            adopted.append(row["bid_id"])
+
+    what = "offer" if endpoint == "offers/new" else "bid"
+    if adopted:
+        del state["pending_action"]
+        return (
+            f"AMM process recovered: the unconfirmed {what} post went through after all; "
+            f"now tracking {', '.join(adopted)}"
+        )
+    if now - started < PENDING_GRACE_SECONDS:
+        return None
+    del state["pending_action"]
+    return (
+        f"AMM process recovered: the unconfirmed {what} post from "
+        f"{int((now - started) // 60)} min ago created nothing; resuming"
+    )
+
+
 def prebid_sales(args, state, template):
     records = state.get("prebids", {}).get(template["id"], [])
     for record in records:
@@ -1701,6 +1812,24 @@ def run_worker(args):
                 try:
                     if reconcile_state_keys(config, script_state):
                         write_state(args.statefile, script_state)
+
+                    if script_state.get("pending_action"):
+                        try:
+                            settled = resolve_pending_action(
+                                read_json_api,
+                                config,
+                                script_state,
+                                int(time.time()),
+                                coins_map,
+                            )
+                        except Exception as e:
+                            settled = None
+                            print(
+                                f"AMM paused: cannot check the unconfirmed post yet ({e})"
+                            )
+                        if settled:
+                            write_state(args.statefile, script_state)
+                            print(settled)
 
                     process_offers(args, config, script_state)
 
